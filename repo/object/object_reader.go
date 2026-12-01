@@ -49,6 +49,8 @@ type objectReader struct {
 	currentChunkIndex    int    // Index of current chunk in the seek table
 	currentChunkData     []byte // Current chunk data
 	currentChunkPosition int    // Read position in the current chunk
+
+	readahead *chunkReadahead // Optional, set by EnableReadahead
 }
 
 func (r *objectReader) Read(buffer []byte) (int, error) {
@@ -104,24 +106,43 @@ func (r *objectReader) Read(buffer []byte) (int, error) {
 }
 
 func (r *objectReader) openCurrentChunk() error {
-	st := r.seekTable[r.currentChunkIndex]
+	var (
+		b   []byte
+		err error
+	)
 
-	rd, err := openAndAssertLength(r.ctx, r.cr, st.Object, st.Length)
-	if err != nil {
-		return err
+	if r.readahead != nil {
+		b, err = r.readahead.get(r.currentChunkIndex)
+	} else {
+		b, err = r.loadChunk(r.ctx, r.currentChunkIndex)
 	}
 
-	defer rd.Close() //nolint:errcheck
-
-	b := make([]byte, st.Length)
-	if _, err := io.ReadFull(rd, b); err != nil {
-		return errors.Wrap(err, "error reading chunk")
+	if err != nil {
+		return err
 	}
 
 	r.currentChunkData = b
 	r.currentChunkPosition = 0
 
 	return nil
+}
+
+func (r *objectReader) loadChunk(ctx context.Context, index int) ([]byte, error) {
+	st := r.seekTable[index]
+
+	rd, err := openAndAssertLength(ctx, r.cr, st.Object, st.Length)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rd.Close() //nolint:errcheck
+
+	b := make([]byte, st.Length)
+	if _, err := io.ReadFull(rd, b); err != nil {
+		return nil, errors.Wrap(err, "error reading chunk")
+	}
+
+	return b, nil
 }
 
 func (r *objectReader) closeCurrentChunk() {
@@ -193,6 +214,10 @@ func (r *objectReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (r *objectReader) Close() error {
+	if r.readahead != nil {
+		r.readahead.close()
+	}
+
 	return nil
 }
 

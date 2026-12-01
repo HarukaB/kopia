@@ -11,6 +11,10 @@ import (
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 )
 
+// objectReadaheadChunks is the number of object chunks fetched concurrently ahead of
+// the download position, each buffered chunk uses up to the maximum splitter chunk size of memory.
+const objectReadaheadChunks = 8
+
 func handleObjectGet(ctx context.Context, rc requestContext) {
 	oidstr := rc.muxVar("objectID")
 
@@ -30,6 +34,15 @@ func handleObjectGet(ctx context.Context, rc requestContext) {
 		http.Error(rc.w, "object not found", http.StatusNotFound)
 		return
 	}
+
+	if err != nil {
+		http.Error(rc.w, "unable to open object", http.StatusInternalServerError)
+		return
+	}
+
+	defer obj.Close() //nolint:errcheck
+
+	object.EnableReadahead(obj, objectReadaheadChunks)
 
 	if snapshotfs.IsDirectoryID(oid) {
 		rc.w.Header().Set("Content-Type", "application/json")
